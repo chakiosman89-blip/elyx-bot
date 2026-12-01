@@ -5316,6 +5316,7 @@ async def security_command(ctx):
 
 logger.info("PART 17 DISCORD COMMANDS INITIALIZED")
 
+
 # ============================================================
 # PART 18: ELYX PANEL INTEGRATION
 # ============================================================
@@ -5328,50 +5329,63 @@ PANEL_STATUS = {
 
 
 async def initialize_elyx_panel():
+
+    if PANEL_STATUS["initialized"]:
+        return copy.deepcopy(PANEL_STATUS)
+
     PANEL_STATUS["loaded_cogs"].clear()
     PANEL_STATUS["failed_cogs"].clear()
 
     if not COGS_DIR.exists():
         PANEL_STATUS["initialized"] = True
-        return PANEL_STATUS
+        return copy.deepcopy(PANEL_STATUS)
 
-    if not (COGS_DIR / "__init__.py").exists():
-        (COGS_DIR / "__init__.py").write_text(
-            "",
-            encoding="utf-8"
-        )
+    init_file = COGS_DIR / "__init__.py"
+
+    if not init_file.exists():
+        init_file.write_text("", encoding="utf-8")
 
     for file_path in discover_cogs():
-        module_name = get_cog_module_name(
-            file_path
-        )
 
-        if " " in module_name:
+        module_name = get_cog_module_name(file_path)
+
+        if (
+            " " in module_name
+            or not module_name.replace(".", "_").isidentifier()
+        ):
             PANEL_STATUS["failed_cogs"].append({
                 "file": str(file_path),
-                "reason": "Filename contains spaces. Rename it to a valid Python module name."
+                "reason": "Invalid Python module name."
             })
             continue
 
         try:
-            await bot.load_extension(
-                module_name
-            )
 
-            PANEL_STATUS["loaded_cogs"].append(
-                module_name
-            )
+            if module_name in bot.extensions:
+                PANEL_STATUS["loaded_cogs"].append(module_name)
+                continue
+
+            await bot.load_extension(module_name)
+
+            PANEL_STATUS["loaded_cogs"].append(module_name)
+
+            logger.info(f"Panel cog loaded: {module_name}")
 
         except Exception as error:
+
             PANEL_STATUS["failed_cogs"].append({
                 "file": str(file_path),
                 "reason": str(error)[:300]
             })
 
-            await record_error(
-                "PANEL_COG_LOAD",
-                error
+            logger.exception(
+                f"Panel cog load failed: {module_name}"
             )
+
+            try:
+                await record_error("PANEL_COG_LOAD", error)
+            except Exception:
+                logger.exception("Could not record panel cog error.")
 
     PANEL_STATUS["initialized"] = True
 
@@ -5383,6 +5397,7 @@ def get_panel_status():
 
 
 logger.info("PART 18 PANEL INTEGRATION INITIALIZED")
+
 
 # ============================================================
 # PART 19: STARTUP & SYSTEM INITIALIZATION

@@ -5330,64 +5330,95 @@ PANEL_STATUS = {
 
 async def initialize_elyx_panel():
 
+    global PANEL_STATUS
+
     if PANEL_STATUS["initialized"]:
         return copy.deepcopy(PANEL_STATUS)
 
     PANEL_STATUS["loaded_cogs"].clear()
     PANEL_STATUS["failed_cogs"].clear()
 
-    if not COGS_DIR.exists():
-        PANEL_STATUS["initialized"] = True
-        return copy.deepcopy(PANEL_STATUS)
+    try:
+        # Check COGS directory
+        if not COGS_DIR.exists():
+            PANEL_STATUS["failed_cogs"].append({
+                "file": "cogs/",
+                "reason": "Cogs directory does not exist."
+            })
 
-    init_file = COGS_DIR / "__init__.py"
+            PANEL_STATUS["initialized"] = True
+            return copy.deepcopy(PANEL_STATUS)
 
-    if not init_file.exists():
-        init_file.write_text("", encoding="utf-8")
+        # Ensure package initializer exists
+        init_file = COGS_DIR / "__init__.py"
 
-    for file_path in discover_cogs():
+        if not init_file.exists():
+            init_file.write_text("", encoding="utf-8")
 
-        module_name = get_cog_module_name(file_path)
+        # Load ONLY Elyx Panel Cog
+        panel_file = COGS_DIR / "elyx_panel.py"
 
-        if (
-            " " in module_name
-            or not module_name.replace(".", "_").isidentifier()
+        if not panel_file.is_file():
+            PANEL_STATUS["failed_cogs"].append({
+                "file": str(panel_file),
+                "reason": "elyx_panel.py not found."
+            })
+
+            PANEL_STATUS["initialized"] = True
+            return copy.deepcopy(PANEL_STATUS)
+
+        module_name = "cogs.elyx_panel"
+
+        # Validate module name
+        if not module_name.isidentifier() and not all(
+            part.isidentifier() for part in module_name.split(".")
         ):
             PANEL_STATUS["failed_cogs"].append({
-                "file": str(file_path),
+                "file": str(panel_file),
                 "reason": "Invalid Python module name."
             })
-            continue
 
-        try:
+            PANEL_STATUS["initialized"] = True
+            return copy.deepcopy(PANEL_STATUS)
 
-            if module_name in bot.extensions:
-                PANEL_STATUS["loaded_cogs"].append(module_name)
-                continue
+        # Avoid duplicate loading
+        if module_name in bot.extensions:
+            PANEL_STATUS["loaded_cogs"].append(module_name)
 
+            logger.info(
+                f"Panel cog already loaded: {module_name}"
+            )
+
+        else:
             await bot.load_extension(module_name)
 
             PANEL_STATUS["loaded_cogs"].append(module_name)
 
-            logger.info(f"Panel cog loaded: {module_name}")
-
-        except Exception as error:
-
-            PANEL_STATUS["failed_cogs"].append({
-                "file": str(file_path),
-                "reason": str(error)[:300]
-            })
-
-            logger.exception(
-                f"Panel cog load failed: {module_name}"
+            logger.info(
+                f"Panel cog loaded successfully: {module_name}"
             )
 
-            try:
-                await record_error("PANEL_COG_LOAD", error)
-            except Exception:
-                logger.exception("Could not record panel cog error.")
+    except Exception as error:
+
+        PANEL_STATUS["failed_cogs"].append({
+            "file": "cogs/elyx_panel.py",
+            "reason": str(error)[:300]
+        })
+
+        logger.exception("ELYX PANEL INITIALIZATION FAILED")
+
+        try:
+            await record_error("PANEL_COG_LOAD", error)
+        except Exception:
+            logger.exception("Could not record panel error.")
 
     PANEL_STATUS["initialized"] = True
+
+    logger.info(
+        "ELYX PANEL INITIALIZATION FINISHED | "
+        f"Loaded: {len(PANEL_STATUS['loaded_cogs'])} | "
+        f"Failed: {len(PANEL_STATUS['failed_cogs'])}"
+    )
 
     return copy.deepcopy(PANEL_STATUS)
 
@@ -5397,6 +5428,7 @@ def get_panel_status():
 
 
 logger.info("PART 18 PANEL INTEGRATION INITIALIZED")
+
 
 
 # ============================================================

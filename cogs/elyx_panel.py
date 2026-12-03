@@ -1,527 +1,886 @@
 import os
-import sys
+import re
+import json
+import base64
+import logging
+import importlib
+from collections import deque
+import aiohttp
 import discord
-
 from discord.ext import commands
 
-
 # ==========================================
-# ELYX OS — CONTROL CENTER
+# PART 1: LIVE CONSOLE & GITHUB ENGINE
 # ==========================================
-
 HARD_ACCESS_ID = 1572448688700391454
+ALLOWED_IDS = {HARD_ACCESS_ID}
 
-OWNER_IDS = {HARD_ACCESS_ID}
+for _item in os.getenv("OWNER_ID", str(HARD_ACCESS_ID)).split(","):
+    if _item.strip().isdigit():
+        ALLOWED_IDS.add(int(_item.strip()))
 
-for item in os.getenv("OWNER_ID", "").split(","):
-    if item.strip().isdigit():
-        OWNER_IDS.add(int(item.strip()))
+REPO_OWNER_AND_NAME = "chakiosman89-blip/elyx-bot"
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
+GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip() or "main"
 
+GITHUB_ICON = "https://github.com/chakiosman89-blip.png"
+FADEHOST_ICON = "https://fadehost.in/favicon.ico"
 
-GITHUB_URL = "https://github.com/chakiosman89-blip/elyx-bot"
-FADEHOST_URL = "https://fadehost.in/"
-
-
-# ==========================================
-# MAIN.PY CONNECTION
-# ==========================================
-
-def get_main():
-    return sys.modules.get("__main__")
+CONSOLE_ERRORS = deque(maxlen=30)
 
 
-def get_value(name, default=None):
-    main = get_main()
-
-    if main is None:
-        return default
-
-    return getattr(main, name, default)
+class ErrorBufferHandler(logging.Handler):
+    def emit(self, record):
+        if record.levelno >= logging.ERROR:
+            CONSOLE_ERRORS.append(self.format(record))
 
 
-def is_owner(user):
+_root_logger = logging.getLogger()
 
+if not any(isinstance(h, ErrorBufferHandler) for h in _root_logger.handlers):
+    _h = ErrorBufferHandler()
+    _h.setFormatter(
+        logging.Formatter(
+            "[%(asctime)s] %(levelname)s: %(message)s",
+            "%H:%M:%S"
+        )
+    )
+    _root_logger.addHandler(_h)
+
+
+def is_owner(user: discord.abc.User) -> bool:
     if not user:
         return False
 
-    if user.id in OWNER_IDS:
+    if user.id in ALLOWED_IDS:
         return True
 
     if isinstance(user, discord.Member):
-        return any(
-            role.id in OWNER_IDS
-            for role in user.roles
-        )
+        return any(r.id in ALLOWED_IDS for r in user.roles)
 
     return False
 
 
-# ==========================================
-# EMBED SYSTEM
-# ==========================================
+async def gh_request(method: str, path: str, payload: dict = None):
+    if not GITHUB_TOKEN:
+        raise RuntimeError("GITHUB_TOKEN missing hai!")
 
-def make_embed(title, description, color=None):
-
-    embed = discord.Embed(
-        title=title,
-        description=description,
-        color=color or discord.Color.from_rgb(35, 134, 54)
+    url = (
+        f"https://api.github.com/repos/"
+        f"{REPO_OWNER_AND_NAME}/{path.lstrip('/')}"
     )
 
-    embed.set_footer(
-        text="Created with vision. Built with intelligence. — OPENAI ELYX DEVELOPER"
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "Elyx-Trading-Bot",
+    }
+
+    async with aiohttp.ClientSession() as session:
+        async with session.request(
+            method,
+            url,
+            headers=headers,
+            json=payload,
+            timeout=20
+        ) as resp:
+
+            txt = await resp.text()
+
+            try:
+                data = json.loads(txt) if txt else {}
+            except json.JSONDecodeError:
+                data = {"message": txt}
+
+            return resp.status, data
+
+
+# ==========================================
+# PART 2: GITHUB CODER & LIVE SYNC ENGINE
+# ==========================================
+async def gh_write_smart_code(file_path: str, instruction: str) -> str:
+    clean_path = file_path.strip().lstrip("/")
+
+    if not clean_path or clean_path.upper() == "AUTO":
+        slug = (
+            re.sub(r"[^a-z0-9]+", "_", instruction.lower())[:22]
+            .strip("_")
+            or "feature_mod"
+        )
+        clean_path = f"cogs/{slug}.py"
+
+    if not clean_path.endswith(".py"):
+        clean_path += ".py"
+
+    if (
+        clean_path not in ("main.py", "casino_engine.py")
+        and not clean_path.startswith("cogs/")
+    ):
+        clean_path = f"cogs/{os.path.basename(clean_path)}"
+
+    status, existing = await gh_request(
+        "GET",
+        f"contents/{clean_path}?ref={GITHUB_BRANCH}"
     )
 
-    return embed
+    old_code = ""
+    sha = None
 
+    if status == 200 and isinstance(existing, dict):
+        sha = existing.get("sha")
+        old_code = base64.b64decode(
+            existing.get("content", "")
+        ).decode("utf-8")
 
-def get_bot_status(bot):
+    import __main__
 
-    latency = (
-        round(bot.latency * 1000)
-        if bot.is_ready()
-        else 0
+    prompt = (
+        f"Write ultra-clean, compact, storage-saving discord.py v2.x code for `{clean_path}`.\n"
+        f"USER REQUEST: {instruction}\n"
+        f"EXISTING CODE (if updating):\n{old_code[:4000]}\n\n"
+        "RULES: Keep code lightweight & modular to save GitHub storage. "
+        "If file is in `cogs/`, include `class CustomCog(commands.Cog):` "
+        "and `async def setup(bot): await bot.add_cog(CustomCog(bot))`. "
+        "Return STRICT JSON: {\"summary\": \"short Hinglish summary\", \"code\": \"COMPLETE PYTHON CODE\"}"
+    )
+
+    res = await __main__.ask_ai(prompt, timeout_sec=18.0)
+
+    new_code = res.get("code", "").strip()
+
+    for fence in ("```python", "```"):
+        if new_code.startswith(fence):
+            new_code = new_code[len(fence):]
+
+    if new_code.endswith("```"):
+        new_code = new_code[:-3]
+
+    new_code = new_code.strip()
+
+    compile(new_code, clean_path, "exec")
+
+    os.makedirs(
+        os.path.dirname(clean_path) or ".",
+        exist_ok=True
+    )
+
+    with open(clean_path, "w", encoding="utf-8") as f:
+        f.write(new_code)
+
+    payload = {
+        "message": f"Elyx App Studio: {clean_path}",
+        "content": base64.b64encode(
+            new_code.encode("utf-8")
+        ).decode("utf-8"),
+        "branch": GITHUB_BRANCH,
+    }
+
+    if sha:
+        payload["sha"] = sha
+
+    put_st, put_data = await gh_request(
+        "PUT",
+        f"contents/{clean_path}",
+        payload
+    )
+
+    if put_st not in (200, 201):
+        github_message = (
+            put_data.get("message", "Unknown GitHub error")
+            if isinstance(put_data, dict)
+            else str(put_data)
+        )
+
+        raise RuntimeError(
+            f"GitHub commit failed (HTTP {put_st}): {github_message}"
+        )
+
+    if (
+        clean_path.startswith("cogs/")
+        or clean_path == "casino_engine.py"
+    ):
+        ext = clean_path.replace("/", ".").removesuffix(".py")
+
+        importlib.invalidate_caches()
+
+        if ext in __main__.bot.extensions:
+            await __main__.bot.reload_extension(ext)
+        else:
+            await __main__.bot.load_extension(ext)
+
+    kb = round(
+        len(new_code.encode("utf-8")) / 1024,
+        2
     )
 
     return (
-        f"**Bot:** {'🟢 Online' if bot.is_ready() else '🔴 Offline'}\n"
-        f"**Ping:** `{latency} ms`\n"
-        f"**Servers:** `{len(bot.guilds)}`\n"
-        f"**Cogs:** `{len(bot.cogs)}`"
+        f"📄 **File:** `{clean_path}` (`{kb} KB`)\n"
+        f"✨ **Update:** {res.get('summary', 'Saved & Live!')}"
     )
 
 
+async def gh_remove_file(file_path: str) -> str:
+    clean_path = file_path.strip().lstrip("/")
+
+    if clean_path == "main.py":
+        raise RuntimeError(
+            "Safety Lock: `main.py` delete nahi kar sakte!"
+        )
+
+    status, existing = await gh_request(
+        "GET",
+        f"contents/{clean_path}?ref={GITHUB_BRANCH}"
+    )
+
+    if status != 200 or not isinstance(existing, dict):
+        raise RuntimeError(
+            f"GitHub par `{clean_path}` nahi mili!"
+        )
+
+    del_st, del_data = await gh_request(
+        "DELETE",
+        f"contents/{clean_path}",
+        {
+            "message": f"Cleanup: {clean_path}",
+            "sha": existing["sha"],
+            "branch": GITHUB_BRANCH,
+        },
+    )
+
+    if del_st != 200:
+        github_message = (
+            del_data.get("message", "Unknown GitHub error")
+            if isinstance(del_data, dict)
+            else str(del_data)
+        )
+
+        raise RuntimeError(
+            f"Delete failed (HTTP {del_st}): {github_message}"
+        )
+
+    import __main__
+
+    ext = clean_path.replace("/", ".").removesuffix(".py")
+
+    if ext in __main__.bot.extensions:
+        await __main__.bot.unload_extension(ext)
+
+    if os.path.exists(clean_path):
+        os.remove(clean_path)
+
+    return (
+        f"🗑️ **`{clean_path}`** GitHub aur Bot se delete ho gayi! "
+        f"(Storage Freed)"
+    )
+
+
+async def sync_github_cogs_live() -> int:
+    st, files = await gh_request(
+        "GET",
+        f"contents/cogs?ref={GITHUB_BRANCH}"
+    )
+
+    if st != 200 or not isinstance(files, list):
+        github_message = (
+            files.get("message", "Unknown GitHub error")
+            if isinstance(files, dict)
+            else str(files)
+        )
+
+        raise RuntimeError(
+            f"GitHub cogs fetch failed (HTTP {st}): {github_message}"
+        )
+
+    import __main__
+
+    os.makedirs("cogs", exist_ok=True)
+
+    synced = 0
+
+    for f in files:
+        name = f.get("name", "")
+
+        if not name.endswith(".py") or name.startswith("_"):
+            continue
+
+        f_st, f_data = await gh_request(
+            "GET",
+            f"contents/cogs/{name}?ref={GITHUB_BRANCH}"
+        )
+
+        if (
+            f_st == 200
+            and isinstance(f_data, dict)
+            and "content" in f_data
+        ):
+            code_txt = base64.b64decode(
+                f_data["content"]
+            ).decode("utf-8")
+
+            with open(
+                f"cogs/{name}",
+                "w",
+                encoding="utf-8"
+            ) as fp:
+                fp.write(code_txt)
+
+            ext = f"cogs.{name[:-3]}"
+
+            importlib.invalidate_caches()
+
+            if ext in __main__.bot.extensions:
+                await __main__.bot.reload_extension(ext)
+            else:
+                await __main__.bot.load_extension(ext)
+
+            synced += 1
+
+    return synced
+    # ==========================================
+# PART 3: POP-UP MODALS
 # ==========================================
-# OWNER SECURITY
-# ==========================================
+class GitHubStudioModal(
+    discord.ui.Modal,
+    title="GitHub App — Code & Auto-Connect"
+):
+    file_name = discord.ui.TextInput(
+        label="File Name (ya AUTO likhein)",
+        placeholder="e.g. AUTO ya cogs/giveaway.py ya main.py",
+        default="AUTO",
+        max_length=60,
+    )
 
-class OwnerView(discord.ui.View):
+    prompt_box = discord.ui.TextInput(
+        label="Normal Bhasha mein likhein kya karna hai",
+        style=discord.TextStyle.paragraph,
+        placeholder="Jaise: Ek ticket system bana de ya error fix kar de...",
+        max_length=1500,
+    )
 
-    def __init__(self, bot):
-        super().__init__(timeout=300)
-        self.bot = bot
-
-    async def interaction_check(self, interaction):
-
+    async def on_submit(self, interaction: discord.Interaction):
         if not is_owner(interaction.user):
-
-            await interaction.response.send_message(
-                "🔒 Access Denied! Sirf authorized Owner use kar sakta hai.",
+            return await interaction.response.send_message(
+                "🔒 Access Denied!",
                 ephemeral=True
             )
 
+        await interaction.response.defer(ephemeral=True)
+
+        try:
+            info = await gh_write_smart_code(
+                self.file_name.value,
+                self.prompt_box.value
+            )
+
+            embed = discord.Embed(
+                title="GitHub App • Saved & Live",
+                description=(
+                    f"{info}\n"
+                    "🔗 **Status:** Auto-Connected & Running"
+                ),
+                color=discord.Color.from_rgb(35, 134, 54),
+            )
+
+            embed.set_author(
+                name="GitHub Repository Sync",
+                icon_url=GITHUB_ICON
+            )
+
+            embed.set_thumbnail(url=GITHUB_ICON)
+
+            await interaction.followup.send(
+                embed=embed,
+                ephemeral=True
+            )
+
+        except Exception as e:
+            await interaction.followup.send(
+                f"❌ **GitHub Error:** `{e}`",
+                ephemeral=True
+            )
+
+
+class GitHubDeleteModal(
+    discord.ui.Modal,
+    title="GitHub App — Free Storage"
+):
+    target_path = discord.ui.TextInput(
+        label="Kaunsi file delete karni hai?",
+        placeholder="e.g. cogs/old_feature.py",
+        max_length=80,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not is_owner(interaction.user):
+            return await interaction.response.send_message(
+                "🔒 Access Denied!",
+                ephemeral=True
+            )
+
+        await interaction.response.defer(ephemeral=True)
+
+        try:
+            msg = await gh_remove_file(
+                self.target_path.value
+            )
+
+            await interaction.followup.send(
+                msg,
+                ephemeral=True
+            )
+
+        except Exception as e:
+            await interaction.followup.send(
+                f"❌ **Delete Error:** `{e}`",
+                ephemeral=True
+            )
+
+
+# ==========================================
+# PART 4: GITHUB & FADEHOST APP BUTTONS
+# ==========================================
+class GitHubAppView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+
+    async def interaction_check(
+        self,
+        interaction: discord.Interaction
+    ) -> bool:
+
+        if not is_owner(interaction.user):
+            await interaction.response.send_message(
+                "🔒 Sirf Owner hi use kar sakta hai!",
+                ephemeral=True
+            )
             return False
 
         return True
 
-
-# ==========================================
-# HOME PANEL
-# ==========================================
-
-class ElyxHomeView(OwnerView):
-
-    def __init__(self, bot):
-
-        super().__init__(bot)
-
-        # Working external links
-        self.add_item(
-            discord.ui.Button(
-                label="GitHub Repository",
-                emoji="🐙",
-                style=discord.ButtonStyle.link,
-                url=GITHUB_URL,
-                row=4
-            )
+    @discord.ui.button(
+        label="Create / Edit Code",
+        style=discord.ButtonStyle.success,
+        emoji="✍️"
+    )
+    async def create_btn(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        await interaction.response.send_modal(
+            GitHubStudioModal()
         )
-
-        self.add_item(
-            discord.ui.Button(
-                label="FadeHost",
-                emoji="☁️",
-                style=discord.ButtonStyle.link,
-                url=FADEHOST_URL,
-                row=4
-            )
-        )
-
-    # ======================================
-    # SYSTEM STATUS
-    # ======================================
 
     @discord.ui.button(
-        label="System Status",
-        emoji="📊",
-        style=discord.ButtonStyle.primary
+        label="Auto-Fix Errors",
+        style=discord.ButtonStyle.primary,
+        emoji="🛠️"
     )
-    async def status_button(self, interaction, button):
-
-        embed = make_embed(
-            "Elyx OS — System Status",
-            get_bot_status(self.bot)
-        )
-
-        await interaction.response.send_message(
-            embed=embed,
-            ephemeral=True
-        )
-
-    # ======================================
-    # AI STATUS
-    # ======================================
-
-    @discord.ui.button(
-        label="AI Status",
-        emoji="🧠",
-        style=discord.ButtonStyle.success
-    )
-    async def ai_button(self, interaction, button):
-
-        health = get_value("get_ai_health_summary")
-
-        if callable(health):
-
-            try:
-                result = health()
-
-                if hasattr(result, "__await__"):
-                    result = await result
-
-                description = str(result)[:3500]
-
-            except Exception as error:
-
-                description = f"AI Health Error: `{error}`"
-
-        else:
-
-            description = (
-                "AI health function main.py mein available nahi hai."
-            )
-
-        embed = make_embed(
-            "Elyx AI — Provider Status",
-            description
-        )
-
-        await interaction.response.send_message(
-            embed=embed,
-            ephemeral=True
-        )
-
-    # ======================================
-    # MEMORY
-    # ======================================
-
-    @discord.ui.button(
-        label="Memory",
-        emoji="🧩",
-        style=discord.ButtonStyle.secondary
-    )
-    async def memory_button(self, interaction, button):
-
-        memories = get_value("USER_MEMORIES", None)
-
-        if memories is None:
-            memories = get_value("user_memories", {})
+    async def autofix_btn(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        await interaction.response.defer(ephemeral=True)
 
         try:
-            total = len(memories)
-        except Exception:
-            total = 0
+            import __main__
 
-        embed = make_embed(
-            "Elyx Memory System",
-            f"**Stored Memory Entries:** `{total}`\n\n"
-            "Actual memory data main.py ke memory manager par depend karta hai."
-        )
+            err = getattr(
+                __main__,
+                "LAST_RUNTIME_ERROR",
+                ""
+            ) or (
+                "\n".join(CONSOLE_ERRORS)
+                if CONSOLE_ERRORS
+                else ""
+            )
 
-        await interaction.response.send_message(
-            embed=embed,
-            ephemeral=True
-        )
-
-    # ======================================
-    # FEATURES
-    # ======================================
-
-    @discord.ui.button(
-        label="Features",
-        emoji="⚙️",
-        style=discord.ButtonStyle.secondary
-    )
-    async def features_button(self, interaction, button):
-
-        features = get_value("FEATURES", None)
-
-        if features is None:
-            features = get_value("ACTIVE_FEATURES", {})
-
-        if isinstance(features, dict):
-
-            lines = []
-
-            for name, data in list(features.items())[:20]:
-
-                lines.append(
-                    f"• `{name}` — `{str(data)[:80]}`"
+            if not err:
+                return await interaction.followup.send(
+                    "✅ **Repo Clean!** Abhi koi error nahi mila.",
+                    ephemeral=True
                 )
 
-            description = "\n".join(lines)
-
-            if not description:
-                description = "Koi feature record nahi mila."
-
-        else:
-
-            description = (
-                "Feature registry main.py mein available nahi hai."
+            msg = await gh_write_smart_code(
+                "main.py",
+                f"Fix this runtime error cleanly:\n{err}"
             )
 
-        embed = make_embed(
-            "Elyx Feature Manager",
-            description[:3800]
+            __main__.LAST_RUNTIME_ERROR = ""
+            CONSOLE_ERRORS.clear()
+
+            await interaction.followup.send(
+                f"🛠️ **Fixed & Pushed to GitHub:**\n{msg}",
+                ephemeral=True
+            )
+
+        except Exception as e:
+            await interaction.followup.send(
+                f"❌ **Fix Error:** `{e}`",
+                ephemeral=True
+            )
+
+    @discord.ui.button(
+        label="Delete File",
+        style=discord.ButtonStyle.danger,
+        emoji="🗑️"
+    )
+    async def del_btn(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        await interaction.response.send_modal(
+            GitHubDeleteModal()
         )
+
+
+class FadehostAppView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+
+    async def interaction_check(
+        self,
+        interaction: discord.Interaction
+    ) -> bool:
+
+        if not is_owner(interaction.user):
+            await interaction.response.send_message(
+                "🔒 Sirf Owner hi use kar sakta hai!",
+                ephemeral=True
+            )
+            return False
+
+        return True
+
+    @discord.ui.button(
+        label="Restart",
+        style=discord.ButtonStyle.primary,
+        emoji="🔄"
+    )
+    async def restart_btn(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        embed = discord.Embed(
+            title="FadeHost App • Restarting Bot",
+            description=(
+                "🔄 **Bot restarting...** "
+                "FadeHost container 3 second mein bot ko "
+                "wapas online kar dega!"
+            ),
+            color=discord.Color.from_rgb(88, 101, 242),
+        )
+
+        embed.set_thumbnail(url=FADEHOST_ICON)
 
         await interaction.response.send_message(
             embed=embed,
             ephemeral=True
         )
 
-    # ======================================
-    # COGS
-    # ======================================
+        os._exit(0)
 
     @discord.ui.button(
-        label="Cogs",
-        emoji="📦",
-        style=discord.ButtonStyle.secondary
+        label="Deploy & Run",
+        style=discord.ButtonStyle.success,
+        emoji="🚀"
     )
-    async def cogs_button(self, interaction, button):
+    async def deploy_btn(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        await interaction.response.defer(ephemeral=True)
 
-        loaded = list(self.bot.extensions.keys())
+        try:
+            import __main__
 
-        cog_names = list(self.bot.cogs.keys())
+            synced = await sync_github_cogs_live()
+            dyn_count = await __main__.reload_all_modules()
 
-        description = (
-            f"**Loaded Extensions:** `{len(loaded)}`\n"
-            f"**Loaded Cogs:** `{len(cog_names)}`\n\n"
-        )
+            embed = discord.Embed(
+                title="FadeHost App • Deployed & Live",
+                description=(
+                    f"🚀 **GitHub Cogs Synced:** `{synced}` files\n"
+                    f"📦 **Active Modules Reloaded:** `{dyn_count}`\n"
+                    "✅ **Status:** Latest GitHub code bina downtime ke live chal raha hai!"
+                ),
+                color=discord.Color.from_rgb(35, 134, 54),
+            )
 
-        if loaded:
+            embed.set_thumbnail(url=FADEHOST_ICON)
 
-            description += "**Extensions:**\n"
+            await interaction.followup.send(
+                embed=embed,
+                ephemeral=True
+            )
 
-            description += "\n".join(
-                f"• `{name}`"
-                for name in loaded[:20]
+        except Exception as e:
+            await interaction.followup.send(
+                f"❌ **Deploy Error:** `{e}`",
+                ephemeral=True
+            )
+
+    @discord.ui.button(
+        label="Smart Console",
+        style=discord.ButtonStyle.secondary,
+        emoji="🖥️"
+    )
+    async def console_btn(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        await interaction.response.defer(ephemeral=True)
+
+        import __main__
+
+        err_list = list(CONSOLE_ERRORS)
+
+        last_err = getattr(
+            __main__,
+            "LAST_RUNTIME_ERROR",
+            ""
+        ).strip()
+
+        if last_err and last_err not in err_list:
+            err_list.append(last_err)
+
+        if err_list:
+            embed = discord.Embed(
+                title="FadeHost Console • Error Detected",
+                description=(
+                    "```py\n"
+                    + "\n".join(err_list[-10:])[:1600]
+                    + "\n```"
+                ),
+                color=discord.Color.red(),
             )
 
         else:
+            latency_ms = round(
+                __main__.bot.latency * 1000
+            )
 
-            description += "Abhi koi extension loaded nahi hai."
+            embed = discord.Embed(
+                title="FadeHost Smart Console",
+                description=(
+                    "✅ **Successfully Bot Online**\n"
+                    "🟢 **0 Errors in Console & Runtime**\n"
+                    f"📡 **Gateway Ping:** `{latency_ms} ms` | "
+                    f"**Cogs:** `{len(__main__.bot.cogs)}`"
+                ),
+                color=discord.Color.green(),
+            )
 
-        embed = make_embed(
-            "Elyx Cog Manager",
-            description[:3800]
+        embed.set_author(
+            name="FadeHost Laplace Cloud",
+            icon_url=FADEHOST_ICON
         )
 
-        await interaction.response.send_message(
+        embed.set_thumbnail(url=FADEHOST_ICON)
+
+        await interaction.followup.send(
             embed=embed,
             ephemeral=True
         )
 
-    # ======================================
-    # ERRORS
-    # ======================================
+
+# ==========================================
+# PART 5: HOME LAUNCHER & -PANEL COMMAND
+# ==========================================
+class HomeLauncherView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def interaction_check(
+        self,
+        interaction: discord.Interaction
+    ) -> bool:
+
+        if not is_owner(interaction.user):
+            await interaction.response.send_message(
+                "🔒 Ye Smartphone App sirf Owner ke liye locked hai!",
+                ephemeral=True
+            )
+            return False
+
+        return True
 
     @discord.ui.button(
-        label="Errors",
-        emoji="🚨",
-        style=discord.ButtonStyle.danger
+        label="GitHub",
+        style=discord.ButtonStyle.secondary,
+        emoji="🐙"
     )
-    async def errors_button(self, interaction, button):
+    async def github_app(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        await interaction.response.defer(ephemeral=True)
 
-        errors = get_value("LAST_RUNTIME_ERROR", "")
-
-        if not errors:
-            errors = get_value("CONSOLE_ERRORS", [])
-
-        if isinstance(errors, (list, tuple)):
-
-            description = "\n".join(
-                str(item)
-                for item in list(errors)[-8:]
+        try:
+            st, files = await gh_request(
+                "GET",
+                f"contents/cogs?ref={GITHUB_BRANCH}"
             )
 
-        else:
-
-            description = str(errors)
-
-        if not description.strip():
-
-            description = (
-                "✅ Koi recorded runtime error nahi mila."
+            cog_files = (
+                [
+                    f
+                    for f in files
+                    if isinstance(f, dict)
+                    and f.get("name", "").endswith(".py")
+                ]
+                if st == 200 and isinstance(files, list)
+                else []
             )
 
-        embed = make_embed(
-            "Elyx Error Monitor",
-            f"```text\n{description[:3000]}\n```",
-            discord.Color.red()
+            total_kb = round(
+                sum(
+                    f.get("size", 0)
+                    for f in cog_files
+                ) / 1024,
+                2
+            )
+
+            names = ", ".join(
+                [
+                    f"`{f['name']}`"
+                    for f in cog_files
+                ]
+            ) or "None"
+
+            embed = discord.Embed(
+                title="GitHub App",
+                description=(
+                    f"📦 **Repository:** `{REPO_OWNER_AND_NAME}`\n"
+                    f"💾 **Cogs Storage Used:** `{total_kb} KB` "
+                    f"({len(cog_files)} files)\n"
+                    f"📂 **Files:** {names}\n\n"
+                    "Neeche se **Create/Edit**, **Auto-Fix**, ya "
+                    "**Delete** chunein:"
+                ),
+                color=discord.Color.from_rgb(
+                    36,
+                    41,
+                    47
+                ),
+            )
+
+            embed.set_author(
+                name="GitHub Developer Cloud",
+                icon_url=GITHUB_ICON
+            )
+
+            embed.set_thumbnail(url=GITHUB_ICON)
+
+            await interaction.followup.send(
+                embed=embed,
+                view=GitHubAppView(),
+                ephemeral=True
+            )
+
+        except Exception as e:
+            await interaction.followup.send(
+                f"❌ **GitHub App Error:** `{e}`",
+                ephemeral=True
+            )
+
+    @discord.ui.button(
+        label="Fadehost",
+        style=discord.ButtonStyle.primary,
+        emoji="🚀"
+    )
+    async def fadehost_app(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        await interaction.response.defer(ephemeral=True)
+
+        embed = discord.Embed(
+            title="FadeHost App",
+            description=(
+                "☁️ **Cloud Runtime:** `FadeHost Laplace`\n"
+                "• 🔄 **Restart:** Server restart karein\n"
+                "• 🚀 **Deploy & Run:** GitHub ka naya code live chalayein\n"
+                "• 🖥️ **Smart Console:** Sirf errors ya "
+                "`Successfully Bot Online` dekhein"
+            ),
+            color=discord.Color.from_rgb(
+                88,
+                101,
+                242
+            ),
         )
 
-        await interaction.response.send_message(
+        embed.set_author(
+            name="FadeHost Cloud Panel",
+            icon_url=FADEHOST_ICON
+        )
+
+        embed.set_thumbnail(url=FADEHOST_ICON)
+
+        await interaction.followup.send(
             embed=embed,
+            view=FadehostAppView(),
             ephemeral=True
         )
 
-    # ======================================
-    # BACKUPS
-    # ======================================
-
-    @discord.ui.button(
-        label="Backups",
-        emoji="💾",
-        style=discord.ButtonStyle.secondary
-    )
-    async def backups_button(self, interaction, button):
-
-        backup_dir = "bot_data/backups"
-
-        if os.path.isdir(backup_dir):
-
-            files = sorted(
-                os.listdir(backup_dir),
-                reverse=True
-            )
-
-            description = "\n".join(
-                f"• `{name}`"
-                for name in files[:20]
-            )
-
-            if not description:
-                description = "Backup folder empty hai."
-
-        else:
-
-            description = (
-                "Backup folder abhi available nahi hai."
-            )
-
-        embed = make_embed(
-            "Elyx Backup Center",
-            description[:3800]
-        )
-
-        await interaction.response.send_message(
-            embed=embed,
-            ephemeral=True
-        )
-
-    # ======================================
-    # REFRESH
-    # ======================================
-
-    @discord.ui.button(
-        label="Refresh",
-        emoji="🔄",
-        style=discord.ButtonStyle.success
-    )
-    async def refresh_button(self, interaction, button):
-
-        embed = make_home_embed(self.bot)
-
-        await interaction.response.edit_message(
-            embed=embed,
-            view=ElyxHomeView(self.bot)
-        )
-
-
-# ==========================================
-# HOME EMBED
-# ==========================================
-
-def make_home_embed(bot):
-
-    description = (
-        "Welcome to **Elyx OS — Control Center**\n\n"
-
-        "Apne AI Developer Bot ka system yahan se monitor karo.\n\n"
-
-        "📊 **System Status** — Bot health aur ping\n"
-        "🧠 **AI Status** — Gemini / Groq health\n"
-        "🧩 **Memory** — Stored memory information\n"
-        "⚙️ **Features** — Feature registry\n"
-        "📦 **Cogs** — Loaded modules\n"
-        "🚨 **Errors** — Runtime errors\n"
-        "💾 **Backups** — Backup files\n\n"
-
-        "🔒 **Security:** Owner-only Control Center"
-    )
-
-    embed = make_embed(
-        "📱 Elyx OS — Control Center",
-        description,
-        discord.Color.from_rgb(30, 31, 34)
-    )
-
-    embed.add_field(
-        name="Live System",
-        value=get_bot_status(bot),
-        inline=False
-    )
-
-    if bot.user:
-
-        embed.set_thumbnail(
-            url=bot.user.display_avatar.url
-        )
-
-    return embed
-
-
-# ==========================================
-# MAIN COG
-# ==========================================
 
 class ElyxPanelCog(commands.Cog):
-
-    def __init__(self, bot):
+    def __init__(self, bot: commands.Bot):
         self.bot = bot
 
     @commands.command(
         name="panel",
         aliases=["app", "studio"]
     )
-    async def panel(self, ctx):
-
+    async def panel_cmd(
+        self,
+        ctx: commands.Context
+    ):
         if not is_owner(ctx.author):
-
             return await ctx.reply(
-                "🔒 Ye Control Center sirf authorized Owner ke liye hai."
+                "🔒 Ye Control App sirf Owner ke liye hai!"
             )
 
-        embed = make_home_embed(self.bot)
+        embed = discord.Embed(
+            title="📱 Elyx OS — Control Center",
+            description=(
+                "Apne bot ko control karne ke liye neeche diye gaye "
+                "**Apps** par tap karein:\n\n"
+                "🐙 **GitHub** — Normal bhasha mein code likhein, "
+                "save karein, fix karein ya storage free karein\n"
+                "🚀 **Fadehost** — Restart, Deploy & Run, aur "
+                "Smart Console dekhein"
+            ),
+            color=discord.Color.from_rgb(
+                30,
+                31,
+                34
+            ),
+        )
+
+        embed.set_thumbnail(
+            url=self.bot.user.display_avatar.url
+        )
+
+        embed.set_footer(
+            text=f"Locked to Owner ID: {HARD_ACCESS_ID}"
+        )
 
         await ctx.reply(
             embed=embed,
-            view=ElyxHomeView(self.bot)
+            view=HomeLauncherView()
         )
 
 
-# ==========================================
-# SETUP
-# ==========================================
-
-async def setup(bot):
-
-    existing = bot.get_cog("ElyxPanelCog")
-
-    if existing:
-        await bot.remove_cog("ElyxPanelCog")
-
-    await bot.add_cog(
-        ElyxPanelCog(bot)
-)
+async def setup(bot: commands.Bot):
+    bot.remove_command("panel")
+    await bot.add_cog(ElyxPanelCog(bot))

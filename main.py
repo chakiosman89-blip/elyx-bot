@@ -540,51 +540,102 @@ def extract_json_safe(raw: str) -> dict:
         raise
 
 
+
+# ============================================================
+# GROQ FAST AI
+# ============================================================
+
 async def call_groq_fast(prompt: str, timeout_sec: float = 6.5) -> str:
     if not GROQ_API_KEY:
-        raise RuntimeError("No GROQ_API_KEY")
-    last_err = None
-    headers = {
+        raise RuntimeError("GROQ_API_KEY missing")
 
+    url = "https://api.groq.com/openai/v1/chat/completions"
+
+    headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "Content-Type": "application/json",
     }
-    # Fastest production LPU models on Groq (1,000+ tok/s)
-    for model_name in ("openai/gpt-oss-20b", "llama-4-scout-17b-16e-instruct", "openai/gpt-oss-120b"):
+
+    models = (
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+    )
+
+    last_err = "Unknown Groq error"
+
+    for model_name in models:
         try:
             payload = {
                 "model": model_name,
                 "messages": [
-                    {"role": "system", "content": MASTER_SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
+                    {
+                        "role": "system",
+                        "content": MASTER_SYSTEM_PROMPT,
+                    },
+                    {
+                        "role": "user",
+                        "content": prompt,
+                    },
                 ],
                 "temperature": 0.15,
-                "response_format": {"type": "json_object"},
+                "response_format": {
+                    "type": "json_object"
+                },
             }
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
 
-                        "https://groq.com",
-                                       headers=headers,
+            timeout = aiohttp.ClientTimeout(total=timeout_sec)
+
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(
+                    url,
+                    headers=headers,
                     json=payload,
-                    timeout=timeout_sec,
                 ) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        content = next(iter(data.get("choices", [])), {}).get("message", {}).get("content", "")
-                        if content:
-                            return content
+
+                    body = await resp.text()
+
+                    if resp.status != 200:
+                        last_err = (
+                            f"HTTP {resp.status}: {body[:400]}"
+                        )
+                        continue
+
+                    data = json.loads(body)
+
+                    content = (
+                        next(iter(data.get("choices", [])), {})
+                        .get("message", {})
+                        .get("content", "")
+                    )
+
+                    if content:
+                        return content
+
+                    last_err = "Empty Groq response"
+
+        except asyncio.TimeoutError:
+            last_err = f"{model_name}: timeout"
+
         except Exception as e:
-            last_err = e
+            last_err = f"{type(e).__name__}: {e}"
+
     raise RuntimeError(f"Groq fast failed: {last_err}")
 
 
+# ============================================================
+# GEMINI FAST AI
+# ============================================================
+
 async def call_gemini_fast(prompt: str, timeout_sec: float = 8.0) -> str:
     last_err = None
+
     for key in GEMINI_KEYS:
         client = genai.Client(api_key=key)
-        # Active 2026 fast Gemini models
-        for model_name in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
+
+        for model_name in (
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+        ):
             try:
                 response = await asyncio.wait_for(
                     asyncio.to_thread(
@@ -599,10 +650,13 @@ async def call_gemini_fast(prompt: str, timeout_sec: float = 8.0) -> str:
                     ),
                     timeout=timeout_sec,
                 )
+
                 if response.text:
                     return response.text
+
             except Exception as e:
                 last_err = e
+
     raise RuntimeError(f"Gemini fast failed: {last_err}")
 
 

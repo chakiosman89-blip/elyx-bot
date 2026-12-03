@@ -668,6 +668,29 @@ async def compile_and_heal_code(base_prompt: str, initial_ai_out: dict) -> dict:
 
     return ai_res
 
+
+# ==========================================
+# ELYX CORE INITIALIZATION
+# ==========================================
+
+try:
+    from elyx_core import ElyxCore
+
+    elyx_core = ElyxCore(
+        bot=bot,
+        ai_handler=ask_ai,
+        developer_role_id=HARD_ACCESS_ID,
+        hard_access_id=HARD_ACCESS_ID,
+    )
+
+    elyx_core.attach()
+
+    print("🧠 ELYX CORE READY")
+
+except Exception as error:
+    elyx_core = None
+    print(f"⚠️ ELYX CORE INIT ERROR: {error}")
+
 # ==========================================
 # PART 4: GITHUB AUTO-CODER & SCHEDULER
 # ==========================================

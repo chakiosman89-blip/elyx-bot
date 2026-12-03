@@ -615,7 +615,7 @@ async def ask_ai(prompt: str, timeout_sec: float = 7.0) -> dict:
         return_when=asyncio.FIRST_COMPLETED,
     )
 
-        for task in done:
+    for task in done:
         try:
             result = task.result()
             for p in pending:

@@ -615,7 +615,7 @@ async def ask_ai(prompt: str, timeout_sec: float = 7.0) -> dict:
         return_when=asyncio.FIRST_COMPLETED,
     )
 
-    for task in done:
+        for task in done:
         try:
             result = task.result()
             for p in pending:
@@ -639,22 +639,33 @@ async def ask_ai(prompt: str, timeout_sec: float = 7.0) -> dict:
 
 
 async def compile_and_heal_code(base_prompt: str, initial_ai_out: dict) -> dict:
-      ai_res = initial_ai_out
+    ai_res = initial_ai_out
     code = ai_res.get("code", "").strip()
+
     if not code:
         return ai_res
+
     for attempt in range(2):
         try:
             compile(code, "<ai_generated>", "exec")
             return ai_res
+
         except Exception as err:
             if attempt == 1:
                 raise err
-            fix_prompt = f"{base_prompt}\n\nSYNTAX ERROR IN CODE:\n{err}\nFix syntax and return valid JSON."
+
+            fix_prompt = (
+                f"{base_prompt}\n\n"
+                f"SYNTAX ERROR IN CODE:\n{err}\n"
+                "Fix syntax and return valid JSON."
+            )
+
             ai_res = await ask_ai(fix_prompt, timeout_sec=8.0)
             code = ai_res.get("code", "").strip()
+
             if not code:
                 return ai_res
+
     return ai_res
 
 # ==========================================

@@ -215,7 +215,8 @@ async def on_message(message):
         try:
             full_prompt = prompt if not error_history else f"{prompt}\n\nError fix kar:\n{error_history}"
             res = ai_client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
+                
                                 contents=full_prompt,
                 config=types.GenerateContentConfig(temperature=0.3)
             )

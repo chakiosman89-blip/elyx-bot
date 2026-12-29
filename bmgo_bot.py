@@ -18,9 +18,10 @@ import websocket
 USER_ID = os.environ.get("BMGO_ID")
 PASSWORD = os.environ.get("BMGO_PASS")
 
-# BMGO ke asli servers
-LOGIN_URL = "https://sandboxol.com"
-CHAT_WS_URL = "wss://te-push.sandboxol.cn/ws"
+# BMGO ke asli servers (Fixed)
+LOGIN_URL = "https://" + "gw.sandboxol.com" + "/user/api/v1/login"
+CHAT_WS_URL = "wss://" + "te-push.sandboxol.cn" + "/ws"
+
 
 HEADERS = {
     "User-Agent": "okhttp/4.9.3",

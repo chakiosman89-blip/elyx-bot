@@ -11,6 +11,7 @@ for pkg in ["requests", "websocket-client"]:
 
 import time
 import json
+import uuid
 import requests
 import websocket
 
@@ -18,16 +19,19 @@ import websocket
 USER_ID = os.environ.get("BMGO_ID")
 PASSWORD = os.environ.get("BMGO_PASS")
 
-# BMGO ke asli servers (Fixed)
-LOGIN_URL = "https://" + "gw.sandboxol.com" + "/user/api/v1/login"
-CHAT_WS_URL = "wss://" + "te-push.sandboxol.cn" + "/ws"
+# BMGO ke asli servers
+LOGIN_URL = "https://sandboxol.com"
+CHAT_WS_URL = "wss://te-push.sandboxol.cn/ws"
 
-
+# Fixed Headers (package-name aur device-id ke saath)
 HEADERS = {
     "User-Agent": "okhttp/4.9.3",
-    "Content-Type": "application/json",
-    "packageName": "com.sandboxol.blockymods",
-    "language": "en"
+    "Content-Type": "application/json; charset=utf-8",
+    "package-name": "com.sandboxol.blockymods",
+    "language": "en",
+    "client-version": "2.98.1",
+    "device-id": str(uuid.uuid4()).replace("-", ""),
+    "platform": "android"
 }
 
 def get_access_token():
@@ -35,13 +39,14 @@ def get_access_token():
         print("Error: Fadehost Variables me BMGO_ID ya BMGO_PASS missing hai!")
         return None
 
+    clean_id = str(USER_ID).strip()
     payload = {
-        "userId": str(USER_ID).strip(),
+        "userId": int(clean_id) if clean_id.isdigit() else clean_id,
         "password": str(PASSWORD).strip()
     }
 
     try:
-        print(f"Login try kar rahe hain User ID: {USER_ID}...")
+        print(f"Login try kar rahe hain User ID: {clean_id}...")
         response = requests.post(LOGIN_URL, json=payload, headers=HEADERS, timeout=15)
         print("Server Status Code:", response.status_code)
         
